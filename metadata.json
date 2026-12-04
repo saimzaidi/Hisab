@@ -1,0 +1,6 @@
+{
+  "name": "Hisab — Shared Group Expense Tracker",
+  "description": "Minimalist shared group expense tracker in PKR to record who paid, track expense history, and rank member spending.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
