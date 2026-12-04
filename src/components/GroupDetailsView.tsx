@@ -1,17 +1,21 @@
 import React, { useState } from 'react';
-import { Copy, Check, LogOut } from 'lucide-react';
+import { Copy, Check, LogOut, Plus } from 'lucide-react';
 import { GroupDashboardData } from '../types';
 import { formatExpenseDate, formatPKR } from '../lib/format';
 
 interface GroupDetailsViewProps {
   dashboard: GroupDashboardData | null;
   currentUserId: number;
+  isSpecialUser: boolean;
+  onAddForMember: (memberUserId: number) => void;
   onLeaveGroup: (groupId: number) => Promise<void>;
 }
 
 export function GroupDetailsView({
   dashboard,
   currentUserId,
+  isSpecialUser,
+  onAddForMember,
   onLeaveGroup,
 }: GroupDetailsViewProps) {
   const [copiedField, setCopiedField] = useState<'code' | 'link' | null>(null);
@@ -154,11 +158,23 @@ export function GroupDetailsView({
                   </p>
                 </div>
 
-                <div className="text-right shrink-0">
-                  <p className="text-xs text-[#777777]">Total Paid</p>
-                  <p className="text-sm font-semibold text-[#111111] tabular-nums">
-                    {formatPKR(totalSpent)}
-                  </p>
+                <div className="flex items-center gap-3 shrink-0">
+                  {isSpecialUser && (
+                    <button
+                      type="button"
+                      onClick={() => onAddForMember(m.userId)}
+                      className="min-h-[36px] px-2.5 rounded-lg border border-[#E5E5E5] bg-white text-xs font-medium text-[#111111] hover:border-[#111111] transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add Expense</span>
+                    </button>
+                  )}
+                  <div className="text-right">
+                    <p className="text-xs text-[#777777]">Total Paid</p>
+                    <p className="text-sm font-semibold text-[#111111] tabular-nums">
+                      {formatPKR(totalSpent)}
+                    </p>
+                  </div>
                 </div>
               </div>
             );

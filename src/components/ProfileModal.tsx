@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, LogOut } from 'lucide-react';
 import { UserProfile } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface ProfileModalProps {
   user: UserProfile;
@@ -97,7 +98,9 @@ export function ProfileModal({
           </button>
         </form>
 
-        <div className="pt-4 border-t border-[#E5E5E5]">
+        <div className="pt-4 border-t border-[#E5E5E5] space-y-3">
+          <PWAInstallButton />
+
           <button
             type="button"
             onClick={onLogout}

@@ -21,7 +21,36 @@ import {
   UserRecord,
 } from './src/db/queries.ts';
 import { hashPassword, signSessionToken, verifyPassword } from './src/lib/session.ts';
-import { AuthRequest, requireAuth, resolveUserFromToken } from './src/middleware/auth.ts';
+import { isSpecialUserEmail } from './src/lib/specialUser.ts';
+import {
+  AuthRequest,
+  requireAuth,
+  resolveUserFromToken,
+  SESSION_COOKIE_NAME,
+} from './src/middleware/auth.ts';
+
+function serializeUser(user: UserRecord) {
+  return {
+    ...user,
+    isSpecial: isSpecialUserEmail(user.email),
+  };
+}
+
+function setSessionCookie(res: Response, token: string) {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(
+      token
+    )}; Path=/; Max-Age=604800; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+function clearSessionCookie(res: Response) {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
 
 const PORT = 3000;
 
@@ -157,7 +186,8 @@ app.post('/api/auth/signup', async (req: Request, res: Response, next: NextFunct
       email: user.email,
     });
 
-    res.status(201).json({ token, user });
+    setSessionCookie(res, token);
+    res.status(201).json({ token, user: serializeUser(user) });
   } catch (err) {
     next(err);
   }
@@ -197,14 +227,20 @@ app.post('/api/auth/login', async (req: Request, res: Response, next: NextFuncti
       email: user.email,
     });
 
-    res.json({ token, user });
+    setSessionCookie(res, token);
+    res.json({ token, user: serializeUser(user) });
   } catch (err) {
     next(err);
   }
 });
 
+app.post('/api/auth/logout', (_req: Request, res: Response) => {
+  clearSessionCookie(res);
+  res.json({ ok: true });
+});
+
 app.get('/api/auth/me', requireAuth, (req: AuthRequest, res: Response) => {
-  res.json({ user: req.dbUser });
+  res.json({ user: serializeUser(req.dbUser!) });
 });
 
 app.patch('/api/auth/profile', requireAuth, async (req: AuthRequest, res: Response, next: NextFunction) => {
@@ -218,7 +254,7 @@ app.patch('/api/auth/profile', requireAuth, async (req: AuthRequest, res: Respon
     for (const g of userGroups) {
       broadcastToGroup(g.id, 'member:updated', { actorName: updated.name, actorId: updated.id });
     }
-    res.json({ user: updated });
+    res.json({ user: serializeUser(updated) });
   } catch (err) {
     next(err);
   }
@@ -296,16 +332,23 @@ app.post('/api/groups/:groupId/leave', requireAuth, async (req: AuthRequest, res
 app.post('/api/groups/:groupId/expenses', requireAuth, async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const groupId = parseGroupId(String(req.params.groupId));
-    const { amount, description, expenseDate, idempotencyKey } = req.body ?? {};
+    const { amount, description, expenseDate, idempotencyKey, paidByUserId } = req.body ?? {};
 
     const numericAmount = typeof amount === 'number' ? amount : Number(amount);
     if (typeof description !== 'string' || typeof expenseDate !== 'string') {
       throw new HttpError(400, 'Amount, description, and date are required.');
     }
 
+    const parsedPaidBy =
+      typeof paidByUserId === 'number' && Number.isInteger(paidByUserId)
+        ? paidByUserId
+        : undefined;
+
     const result = await createExpense({
       groupId,
-      paidByUserId: req.dbUser!.id,
+      actorUserId: req.dbUser!.id,
+      actorEmail: req.dbUser!.email,
+      paidByUserId: parsedPaidBy,
       amount: numericAmount,
       description,
       expenseDate,
@@ -341,6 +384,7 @@ app.patch('/api/groups/:groupId/expenses/:expenseId', requireAuth, async (req: A
       groupId,
       expenseId,
       userId: req.dbUser!.id,
+      actorEmail: req.dbUser!.email,
       amount: numericAmount,
       description,
       expenseDate,
@@ -367,6 +411,7 @@ app.delete('/api/groups/:groupId/expenses/:expenseId', requireAuth, async (req: 
       groupId,
       expenseId,
       userId: req.dbUser!.id,
+      actorEmail: req.dbUser!.email,
     });
 
     broadcastToGroup(groupId, 'expense:deleted', {

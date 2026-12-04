@@ -4,6 +4,7 @@ export interface UserProfile {
   name: string;
   email: string;
   createdAt: string;
+  isSpecial?: boolean;
 }
 
 export interface GroupSummary {
@@ -38,6 +39,24 @@ export interface ExpenseEntry {
   expenseDate: string;
   createdAt: string;
   updatedAt: string;
+  pendingSync?: boolean;
+  pendingStatus?: 'pending' | 'failed';
+  pendingError?: string;
+}
+
+export interface PendingExpense {
+  idempotencyKey: string;
+  ownerUserId: number;
+  groupId: number;
+  groupName: string;
+  paidByUserId: number;
+  paidByName: string;
+  amount: number;
+  description: string;
+  expenseDate: string;
+  createdAt: string;
+  status: 'pending' | 'failed';
+  errorMessage?: string;
 }
 
 export interface GroupMember {

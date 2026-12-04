@@ -8,12 +8,14 @@ interface HistoryViewProps {
   expenses: ExpenseEntry[];
   members: GroupMember[];
   currentUserId: number;
+  isSpecialUser: boolean;
   loading: boolean;
   onUpdateExpense: (
     expenseId: number,
     payload: { amount: number; description: string; expenseDate: string }
   ) => Promise<void>;
   onDeleteExpense: (expenseId: number) => Promise<void>;
+  onDiscardPending?: (idempotencyKey: string) => Promise<void>;
   onGoToAdd: () => void;
 }
 
@@ -22,9 +24,11 @@ export function HistoryView({
   expenses,
   members,
   currentUserId,
+  isSpecialUser,
   loading,
   onUpdateExpense,
   onDeleteExpense,
+  onDiscardPending,
   onGoToAdd,
 }: HistoryViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -44,7 +48,11 @@ export function HistoryView({
       if (memberFilter !== 'all' && String(exp.paidBy) !== memberFilter) {
         return false;
       }
-      if (q && !exp.description.toLowerCase().includes(q) && !exp.paidByName.toLowerCase().includes(q)) {
+      if (
+        q &&
+        !exp.description.toLowerCase().includes(q) &&
+        !exp.paidByName.toLowerCase().includes(q)
+      ) {
         return false;
       }
       return true;
@@ -208,7 +216,7 @@ export function HistoryView({
 
           <div className="border border-[#E5E5E5] rounded-2xl divide-y divide-[#E5E5E5] bg-white overflow-hidden">
             {filteredExpenses.map((exp) => {
-              const isOwner = exp.paidBy === currentUserId;
+              const canModify = !exp.pendingSync && (exp.paidBy === currentUserId || isSpecialUser);
               const isEditing = editingId === exp.id;
               const isConfirmingDelete = confirmDeleteId === exp.id;
 
@@ -278,12 +286,22 @@ export function HistoryView({
               }
 
               return (
-                <div key={exp.id} className="px-5 py-4 sm:px-6">
+                <div
+                  key={exp.pendingSync ? `pending-${exp.createdAt}-${exp.description}` : exp.id}
+                  className={`px-5 py-4 sm:px-6 ${exp.pendingSync ? 'bg-[#FAFAFA]' : 'bg-white'}`}
+                >
                   <div className="flex items-start sm:items-center justify-between gap-4">
                     <div className="min-w-0">
-                      <p className="text-sm sm:text-base font-medium text-[#111111]">
-                        {exp.description}
-                      </p>
+                      <div className="flex items-center gap-2">
+                        <p className="text-sm sm:text-base font-medium text-[#111111]">
+                          {exp.description}
+                        </p>
+                        {exp.pendingSync && (
+                          <span className="text-xs text-[#777777] shrink-0">
+                            · {exp.pendingStatus === 'failed' ? 'Sync failed' : 'Pending sync'}
+                          </span>
+                        )}
+                      </div>
                       <p className="mt-1 text-xs text-[#777777] tabular-nums">
                         Paid by {exp.paidByName}
                         <span aria-hidden="true"> · </span>
@@ -295,6 +313,9 @@ export function HistoryView({
                           </>
                         )}
                       </p>
+                      {exp.pendingError && (
+                        <p className="mt-1 text-xs text-[#111111]">{exp.pendingError}</p>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-3 shrink-0">
@@ -302,7 +323,17 @@ export function HistoryView({
                         {formatPKR(exp.amount)}
                       </p>
 
-                      {isOwner && !isConfirmingDelete && (
+                      {exp.pendingSync && exp.pendingError && onDiscardPending && (
+                        <button
+                          type="button"
+                          onClick={() => onDiscardPending(exp.updatedAt)}
+                          className="min-h-[36px] px-2.5 rounded-lg border border-[#E5E5E5] bg-white text-xs font-medium text-[#111111]"
+                        >
+                          Remove
+                        </button>
+                      )}
+
+                      {canModify && !isConfirmingDelete && (
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
@@ -328,7 +359,7 @@ export function HistoryView({
                     </div>
                   </div>
 
-                  {isOwner && isConfirmingDelete && (
+                  {canModify && isConfirmingDelete && (
                     <div className="mt-3 pt-3 border-t border-[#E5E5E5] flex items-center justify-between gap-3">
                       <span className="text-xs text-[#777777]">Delete this expense entry?</span>
                       <div className="flex items-center gap-2">

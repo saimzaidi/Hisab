@@ -1,16 +1,24 @@
-import React, { useState } from 'react';
-import { Check } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, WifiOff } from 'lucide-react';
 import { formatPKR, getTodayDateString } from '../lib/format';
+import { GroupMember } from '../types';
 
 interface AddExpenseViewProps {
   groupName: string;
+  currentUserId: number;
   currentUserName: string;
+  isSpecialUser: boolean;
+  members: GroupMember[];
+  initialPaidByUserId: number;
+  isOnline: boolean;
   onSaveExpense: (payload: {
     amount: number;
     description: string;
     expenseDate: string;
     idempotencyKey: string;
-  }) => Promise<void>;
+    paidByUserId: number;
+    paidByName: string;
+  }) => Promise<{ queuedOffline: boolean }>;
   onDone: () => void;
 }
 
@@ -33,17 +41,31 @@ function newIdempotencyKey(): string {
 
 export function AddExpenseView({
   groupName,
+  currentUserId,
   currentUserName,
+  isSpecialUser,
+  members,
+  initialPaidByUserId,
+  isOnline,
   onSaveExpense,
   onDone,
 }: AddExpenseViewProps) {
   const [amountInput, setAmountInput] = useState('');
   const [description, setDescription] = useState('');
   const [expenseDate, setExpenseDate] = useState(getTodayDateString());
+  const [paidByUserId, setPaidByUserId] = useState<number>(initialPaidByUserId);
   const [idempotencyKey, setIdempotencyKey] = useState<string>(newIdempotencyKey);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPaidByUserId(initialPaidByUserId);
+  }, [initialPaidByUserId]);
+
+  const effectivePaidById = isSpecialUser ? paidByUserId : currentUserId;
+  const selectedMember = members.find((m) => m.userId === effectivePaidById);
+  const effectivePaidByName = selectedMember?.name ?? currentUserName;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -67,16 +89,24 @@ export function AddExpenseView({
 
     setSubmitting(true);
     try {
-      await onSaveExpense({
+      const result = await onSaveExpense({
         amount: Math.round(parsedAmount * 100) / 100,
         description: description.trim(),
         expenseDate,
         idempotencyKey,
+        paidByUserId: effectivePaidById,
+        paidByName: effectivePaidByName,
       });
 
       const savedAmount = formatPKR(Math.round(parsedAmount * 100) / 100);
       const savedDesc = description.trim();
-      setSavedNotice(`Saved ${savedAmount} for ${savedDesc}.`);
+      setSavedNotice(
+        result.queuedOffline
+          ? `Saved offline (${savedAmount} for ${savedDesc}). Will sync automatically when connected.`
+          : effectivePaidById !== currentUserId
+          ? `Saved ${savedAmount} for ${savedDesc} (paid by ${effectivePaidByName}).`
+          : `Saved ${savedAmount} for ${savedDesc}.`
+      );
       setAmountInput('');
       setDescription('');
       setExpenseDate(getTodayDateString());
@@ -96,6 +126,15 @@ export function AddExpenseView({
           Add Expense
         </h1>
       </section>
+
+      {!isOnline && (
+        <div className="border border-[#E5E5E5] rounded-2xl px-4 py-3 bg-[#FAFAFA] flex items-center gap-2.5 text-xs text-[#111111]">
+          <WifiOff className="w-4 h-4 shrink-0" />
+          <span>
+            No internet connection — expenses you add now will save on this device and sync automatically when internet returns.
+          </span>
+        </div>
+      )}
 
       {savedNotice && (
         <div className="border border-[#111111] rounded-2xl p-4 bg-[#FAFAFA] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -187,12 +226,33 @@ export function AddExpenseView({
 
         {/* Paid by & Date */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="border border-[#E5E5E5] rounded-xl px-4 py-3 bg-[#FAFAFA]">
-            <p className="text-xs text-[#777777]">Paid by</p>
-            <p className="mt-1 text-base font-medium text-[#111111] truncate">
-              {currentUserName}
-            </p>
-          </div>
+          {isSpecialUser && members.length > 0 ? (
+            <div>
+              <label htmlFor="expense-paid-by" className="block text-xs font-medium text-[#777777] mb-1.5">
+                Paid by
+              </label>
+              <select
+                id="expense-paid-by"
+                value={effectivePaidById}
+                onChange={(e) => setPaidByUserId(Number(e.target.value))}
+                disabled={submitting}
+                className="w-full min-h-[48px] px-4 rounded-xl border border-[#E5E5E5] bg-white text-base font-medium text-[#111111] focus:outline-none focus:border-[#111111] transition-colors"
+              >
+                {members.map((m) => (
+                  <option key={m.userId} value={m.userId}>
+                    {m.name} {m.userId === currentUserId ? '(You)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div className="border border-[#E5E5E5] rounded-xl px-4 py-3 bg-[#FAFAFA]">
+              <p className="text-xs text-[#777777]">Paid by</p>
+              <p className="mt-1 text-base font-medium text-[#111111] truncate">
+                {currentUserName}
+              </p>
+            </div>
+          )}
 
           <div>
             <label htmlFor="expense-date" className="block text-xs font-medium text-[#777777] mb-1.5">
@@ -223,7 +283,11 @@ export function AddExpenseView({
           disabled={submitting}
           className="w-full min-h-[52px] rounded-2xl bg-[#111111] text-white text-base font-medium hover:bg-[#2A2A2A] active:scale-[0.99] transition-all disabled:opacity-50"
         >
-          {submitting ? 'Saving Expense...' : 'Save Expense'}
+          {submitting
+            ? 'Saving...'
+            : isOnline
+            ? 'Save Expense'
+            : 'Save Expense Offline'}
         </button>
       </form>
     </div>

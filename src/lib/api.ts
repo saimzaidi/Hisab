@@ -1,3 +1,19 @@
+export class NetworkError extends Error {
+  constructor(message = 'Network connection failed. Please check your connection and try again.') {
+    super(message);
+    this.name = 'NetworkError';
+  }
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
 export async function apiRequest<T>(
   path: string,
   options: {
@@ -8,6 +24,7 @@ export async function apiRequest<T>(
 ): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'Hisab',
   };
   if (options.token) {
     headers['Authorization'] = `Bearer ${options.token}`;
@@ -18,10 +35,11 @@ export async function apiRequest<T>(
     response = await fetch(path, {
       method: options.method ?? 'GET',
       headers,
+      credentials: 'same-origin',
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
   } catch {
-    throw new Error('Network connection failed. Please check your connection and try again.');
+    throw new NetworkError();
   }
 
   let data: unknown = null;
@@ -36,7 +54,7 @@ export async function apiRequest<T>(
       data && typeof data === 'object' && 'error' in data && typeof (data as { error: unknown }).error === 'string'
         ? (data as { error: string }).error
         : `Request failed (${response.status}).`;
-    throw new Error(errorMessage);
+    throw new ApiError(response.status, errorMessage);
   }
 
   return data as T;

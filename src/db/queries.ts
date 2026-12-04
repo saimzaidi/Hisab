@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { and, desc, eq, gte, lte } from 'drizzle-orm';
 import { db } from './index.ts';
 import { expenses, groupMembers, groups, users } from './schema.ts';
+import { isSpecialUserEmail } from '../lib/specialUser.ts';
 
 export class HttpError extends Error {
   status: number;
@@ -145,6 +146,9 @@ export async function createLocalUser(params: {
   passwordHash: string;
 }): Promise<UserRecord> {
   const normalizedEmail = params.email.trim().toLowerCase();
+  if (isSpecialUserEmail(normalizedEmail)) {
+    throw new HttpError(409, 'This account uses Google Sign-In. Please continue with Google.');
+  }
   const cleanName = params.name.trim();
   const uid = `local:${crypto.randomUUID()}`;
 
@@ -647,15 +651,33 @@ export async function getGroupDashboard(
 
 export async function createExpense(params: {
   groupId: number;
-  paidByUserId: number;
+  actorUserId: number;
+  actorEmail: string;
+  paidByUserId?: number;
   amount: number;
   description: string;
   expenseDate: string;
   idempotencyKey?: string;
 }): Promise<{ expense: ExpenseEntry; deduplicated: boolean }> {
-  const member = await isGroupMember(params.groupId, params.paidByUserId);
-  if (!member) {
+  const actorIsMember = await isGroupMember(params.groupId, params.actorUserId);
+  if (!actorIsMember) {
     throw new HttpError(403, 'Only group members can record expenses.');
+  }
+
+  let effectivePaidBy = params.actorUserId;
+  if (
+    typeof params.paidByUserId === 'number' &&
+    Number.isInteger(params.paidByUserId) &&
+    params.paidByUserId !== params.actorUserId
+  ) {
+    if (!isSpecialUserEmail(params.actorEmail)) {
+      throw new HttpError(403, 'You can only record expenses paid by yourself.');
+    }
+    const targetIsMember = await isGroupMember(params.groupId, params.paidByUserId);
+    if (!targetIsMember) {
+      throw new HttpError(400, 'Selected member does not belong to this group.');
+    }
+    effectivePaidBy = params.paidByUserId;
   }
 
   const cleanDesc = params.description.trim();
@@ -693,7 +715,7 @@ export async function createExpense(params: {
         .where(
           and(
             eq(expenses.groupId, params.groupId),
-            eq(expenses.paidBy, params.paidByUserId),
+            eq(expenses.paidBy, effectivePaidBy),
             eq(expenses.idempotencyKey, cleanIdempotencyKey)
           )
         )
@@ -722,7 +744,7 @@ export async function createExpense(params: {
       .insert(expenses)
       .values({
         groupId: params.groupId,
-        paidBy: params.paidByUserId,
+        paidBy: effectivePaidBy,
         amount: formattedAmount,
         description: cleanDesc,
         expenseDate: params.expenseDate,
@@ -734,7 +756,7 @@ export async function createExpense(params: {
     const payerRows = await db
       .select({ name: users.name })
       .from(users)
-      .where(eq(users.id, params.paidByUserId))
+      .where(eq(users.id, effectivePaidBy))
       .limit(1);
 
     return {
@@ -761,6 +783,7 @@ export async function updateExpense(params: {
   groupId: number;
   expenseId: number;
   userId: number;
+  actorEmail: string;
   amount: number;
   description: string;
   expenseDate: string;
@@ -792,7 +815,7 @@ export async function updateExpense(params: {
     if (!existing) {
       throw new HttpError(404, 'Expense not found.');
     }
-    if (existing.paidBy !== params.userId) {
+    if (existing.paidBy !== params.userId && !isSpecialUserEmail(params.actorEmail)) {
       throw new HttpError(403, 'You can only edit your own expense entries.');
     }
 
@@ -805,14 +828,14 @@ export async function updateExpense(params: {
         expenseDate: params.expenseDate,
         updatedAt: new Date(),
       })
-      .where(and(eq(expenses.id, params.expenseId), eq(expenses.paidBy, params.userId)))
+      .where(and(eq(expenses.id, params.expenseId), eq(expenses.groupId, params.groupId)))
       .returning();
 
     const row = updated[0];
     const payerRows = await db
       .select({ name: users.name })
       .from(users)
-      .where(eq(users.id, params.userId))
+      .where(eq(users.id, row.paidBy))
       .limit(1);
 
     return {
@@ -837,6 +860,7 @@ export async function deleteExpense(params: {
   groupId: number;
   expenseId: number;
   userId: number;
+  actorEmail: string;
 }): Promise<void> {
   const member = await isGroupMember(params.groupId, params.userId);
   if (!member) {
@@ -854,13 +878,13 @@ export async function deleteExpense(params: {
     if (!existing) {
       throw new HttpError(404, 'Expense not found.');
     }
-    if (existing.paidBy !== params.userId) {
+    if (existing.paidBy !== params.userId && !isSpecialUserEmail(params.actorEmail)) {
       throw new HttpError(403, 'You can only delete your own expense entries.');
     }
 
     await db
       .delete(expenses)
-      .where(and(eq(expenses.id, params.expenseId), eq(expenses.paidBy, params.userId)));
+      .where(and(eq(expenses.id, params.expenseId), eq(expenses.groupId, params.groupId)));
   } catch (error) {
     if (error instanceof HttpError) throw error;
     console.error('Database query failed in deleteExpense:', error);

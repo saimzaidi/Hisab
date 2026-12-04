@@ -1,13 +1,15 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   ChevronDown,
   Clock,
   LayoutDashboard,
   Plus,
+  RefreshCw,
   Settings2,
   User,
   Users,
+  WifiOff,
 } from 'lucide-react';
 import { AddExpenseView } from './components/AddExpenseView';
 import { AuthScreen } from './components/AuthScreen';
@@ -16,11 +18,30 @@ import { GroupDetailsView } from './components/GroupDetailsView';
 import { GroupsView } from './components/GroupsView';
 import { HistoryView } from './components/HistoryView';
 import { ProfileModal } from './components/ProfileModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReportsView } from './components/ReportsView';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { useGroupRealtime } from './hooks/useGroupRealtime';
-import { apiRequest } from './lib/api';
-import { AppSection, GroupDashboardData, GroupSummary } from './types';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { ApiError, apiRequest, NetworkError } from './lib/api';
+import {
+  enqueuePendingExpense,
+  getCachedDashboard,
+  getCachedGroups,
+  getPendingExpenses,
+  removePendingExpense,
+  saveCachedDashboard,
+  saveCachedGroups,
+  updatePendingExpenseStatus,
+} from './lib/offlineStore';
+import {
+  AppSection,
+  ExpenseEntry,
+  GroupDashboardData,
+  GroupSummary,
+  MemberContribution,
+  PendingExpense,
+} from './types';
 
 function readInviteFromUrl(): string | null {
   try {
@@ -47,6 +68,8 @@ function clearInviteFromUrl() {
 
 function WorkspaceApp() {
   const { user, loading: authLoading, getToken, updateName, logout } = useAuth();
+  const isOnline = useOnlineStatus();
+
   const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(() =>
     readInviteFromUrl()
   );
@@ -61,8 +84,13 @@ function WorkspaceApp() {
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [reportRefreshKey, setReportRefreshKey] = useState<number>(0);
 
+  const [pendingExpenses, setPendingExpenses] = useState<PendingExpense[]>([]);
+  const [syncingOffline, setSyncingOffline] = useState<boolean>(false);
+  const [selectedPaidByUserId, setSelectedPaidByUserId] = useState<number | null>(null);
+
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inviteHandledRef = useRef<boolean>(false);
+  const syncInProgressRef = useRef<boolean>(false);
 
   const showNotice = useCallback((msg: string) => {
     setSyncNotice(msg);
@@ -70,15 +98,25 @@ function WorkspaceApp() {
     noticeTimerRef.current = setTimeout(() => setSyncNotice(null), 3500);
   }, []);
 
+  const refreshPendingQueue = useCallback(async () => {
+    if (!user) {
+      setPendingExpenses([]);
+      return;
+    }
+    const items = await getPendingExpenses(user.id);
+    setPendingExpenses(items);
+  }, [user]);
+
   const loadGroups = useCallback(
     async (preferredGroupId?: number | null) => {
-      const token = await getToken();
-      if (!token) return;
+      if (!user) return;
       setGroupsLoading(true);
       setGlobalError(null);
       try {
+        const token = await getToken();
         const res = await apiRequest<{ groups: GroupSummary[] }>('/api/groups', { token });
         setGroups(res.groups);
+        await saveCachedGroups(user.id, res.groups);
 
         setActiveGroupId((prev) => {
           const targetId = preferredGroupId ?? prev;
@@ -93,33 +131,125 @@ function WorkspaceApp() {
           setSection('groups');
         }
       } catch (err) {
-        setGlobalError(err instanceof Error ? err.message : 'Failed to load groups.');
+        if (err instanceof NetworkError || !navigator.onLine) {
+          const cached = await getCachedGroups(user.id);
+          if (cached) {
+            setGroups(cached);
+            setActiveGroupId((prev) => {
+              const targetId = preferredGroupId ?? prev;
+              if (targetId && cached.some((g) => g.id === targetId)) {
+                return targetId;
+              }
+              return cached[0]?.id ?? null;
+            });
+          }
+        } else {
+          setGlobalError(err instanceof Error ? err.message : 'Failed to load groups.');
+        }
       } finally {
         setGroupsLoading(false);
       }
     },
-    [getToken]
+    [user, getToken]
   );
 
   const loadDashboard = useCallback(
     async (groupId: number, silent = false) => {
-      const token = await getToken();
-      if (!token) return;
+      if (!user) return;
       if (!silent) setDashboardLoading(true);
       setGlobalError(null);
       try {
+        const token = await getToken();
         const data = await apiRequest<GroupDashboardData>(`/api/groups/${groupId}`, {
           token,
         });
         setDashboard(data);
+        await saveCachedDashboard(user.id, groupId, data);
         setReportRefreshKey((k) => k + 1);
       } catch (err) {
-        setGlobalError(err instanceof Error ? err.message : 'Failed to load group details.');
+        if (err instanceof NetworkError || !navigator.onLine) {
+          const cached = await getCachedDashboard(user.id, groupId);
+          if (cached) {
+            setDashboard(cached);
+          }
+        } else {
+          setGlobalError(err instanceof Error ? err.message : 'Failed to load group details.');
+        }
       } finally {
         if (!silent) setDashboardLoading(false);
       }
     },
-    [getToken]
+    [user, getToken]
+  );
+
+  const syncPendingExpenses = useCallback(
+    async (manual = false) => {
+      if (!user || syncInProgressRef.current) return;
+      if (!navigator.onLine) {
+        if (manual) showNotice('Still offline. Expenses will sync once internet connects.');
+        return;
+      }
+
+      const items = await getPendingExpenses(user.id);
+      const readyItems = items.filter((item) => item.status === 'pending' || manual);
+      if (readyItems.length === 0) return;
+
+      syncInProgressRef.current = true;
+      setSyncingOffline(true);
+
+      let syncedCount = 0;
+      let hitNetworkFailure = false;
+
+      try {
+        const token = await getToken();
+        for (const item of readyItems) {
+          try {
+            const body: Record<string, unknown> = {
+              amount: item.amount,
+              description: item.description,
+              expenseDate: item.expenseDate,
+              idempotencyKey: item.idempotencyKey,
+            };
+            if (user.isSpecial && item.paidByUserId !== user.id) {
+              body.paidByUserId = item.paidByUserId;
+            }
+            await apiRequest(`/api/groups/${item.groupId}/expenses`, {
+              method: 'POST',
+              token,
+              body,
+            });
+            await removePendingExpense(item.idempotencyKey);
+            syncedCount += 1;
+          } catch (err) {
+            if (err instanceof NetworkError || !navigator.onLine) {
+              hitNetworkFailure = true;
+              break;
+            }
+            const msg =
+              err instanceof ApiError ? err.message : 'Failed to sync expense.';
+            await updatePendingExpenseStatus(item.idempotencyKey, 'failed', msg);
+          }
+        }
+
+        await refreshPendingQueue();
+
+        if (syncedCount > 0) {
+          await loadGroups(activeGroupId);
+          if (activeGroupId) {
+            await loadDashboard(activeGroupId, true);
+          }
+          showNotice(
+            `Synced ${syncedCount} offline ${syncedCount === 1 ? 'expense' : 'expenses'}.`
+          );
+        } else if (manual && hitNetworkFailure) {
+          showNotice('Connection unavailable. Will retry automatically when online.');
+        }
+      } finally {
+        syncInProgressRef.current = false;
+        setSyncingOffline(false);
+      }
+    },
+    [user, getToken, refreshPendingQueue, loadGroups, loadDashboard, activeGroupId, showNotice]
   );
 
   useEffect(() => {
@@ -127,36 +257,39 @@ function WorkspaceApp() {
       setGroups([]);
       setActiveGroupId(null);
       setDashboard(null);
+      setPendingExpenses([]);
+      setSelectedPaidByUserId(null);
       inviteHandledRef.current = false;
       return;
     }
 
+    setSelectedPaidByUserId(user.id);
+    refreshPendingQueue();
+
     const bootstrap = async () => {
-      if (pendingInviteCode && !inviteHandledRef.current) {
+      if (pendingInviteCode && !inviteHandledRef.current && navigator.onLine) {
         inviteHandledRef.current = true;
         const code = pendingInviteCode;
         clearInviteFromUrl();
         try {
           const token = await getToken();
-          if (token) {
-            const joined = await apiRequest<{
-              group: { id: number; name: string };
-              alreadyMember: boolean;
-            }>('/api/groups/join', {
-              method: 'POST',
-              token,
-              body: { inviteCode: code },
-            });
-            setPendingInviteCode(null);
-            await loadGroups(joined.group.id);
-            setSection('dashboard');
-            showNotice(
-              joined.alreadyMember
-                ? `Opened ${joined.group.name}.`
-                : `Joined ${joined.group.name}.`
-            );
-            return;
-          }
+          const joined = await apiRequest<{
+            group: { id: number; name: string };
+            alreadyMember: boolean;
+          }>('/api/groups/join', {
+            method: 'POST',
+            token,
+            body: { inviteCode: code },
+          });
+          setPendingInviteCode(null);
+          await loadGroups(joined.group.id);
+          setSection('dashboard');
+          showNotice(
+            joined.alreadyMember
+              ? `Opened ${joined.group.name}.`
+              : `Joined ${joined.group.name}.`
+          );
+          return;
         } catch (err) {
           setGlobalError(err instanceof Error ? err.message : 'Invalid invitation link.');
           setPendingInviteCode(null);
@@ -166,7 +299,7 @@ function WorkspaceApp() {
     };
 
     bootstrap();
-  }, [user, pendingInviteCode, getToken, loadGroups, showNotice]);
+  }, [user, pendingInviteCode, getToken, loadGroups, refreshPendingQueue, showNotice]);
 
   useEffect(() => {
     if (user && activeGroupId) {
@@ -176,8 +309,15 @@ function WorkspaceApp() {
     }
   }, [user, activeGroupId, loadDashboard]);
 
+  // Automatically sync pending expenses whenever connection is restored
+  useEffect(() => {
+    if (user && isOnline && pendingExpenses.some((p) => p.status === 'pending')) {
+      syncPendingExpenses(false);
+    }
+  }, [user, isOnline, pendingExpenses, syncPendingExpenses]);
+
   useGroupRealtime({
-    groupId: user ? activeGroupId : null,
+    groupId: user && isOnline ? activeGroupId : null,
     getToken,
     onGroupEvent: (evt) => {
       if (activeGroupId) {
@@ -199,9 +339,71 @@ function WorkspaceApp() {
     },
   });
 
+  // Merge offline pending expenses for the active group into displayed dashboard
+  const displayDashboard = useMemo<GroupDashboardData | null>(() => {
+    if (!dashboard) return null;
+    const groupPending = pendingExpenses.filter((p) => p.groupId === dashboard.group.id);
+    if (groupPending.length === 0) return dashboard;
+
+    let totalCents = Math.round(dashboard.totalSpending * 100);
+    const memberTotals = new Map<number, { cents: number; count: number; base: MemberContribution }>();
+    for (const r of dashboard.memberRanking) {
+      memberTotals.set(r.userId, {
+        cents: Math.round(r.totalPaid * 100),
+        count: r.expenseCount,
+        base: r,
+      });
+    }
+
+    const pendingEntries: ExpenseEntry[] = groupPending.map((p, idx) => {
+      const cents = Math.round(p.amount * 100);
+      totalCents += cents;
+      const existingMember = memberTotals.get(p.paidByUserId);
+      if (existingMember) {
+        existingMember.cents += cents;
+        existingMember.count += 1;
+      }
+
+      return {
+        id: -(idx + 1),
+        groupId: p.groupId,
+        paidBy: p.paidByUserId,
+        paidByName: p.paidByName,
+        amount: p.amount,
+        description: p.description,
+        expenseDate: p.expenseDate,
+        createdAt: p.createdAt,
+        updatedAt: p.idempotencyKey,
+        pendingSync: true,
+        pendingStatus: p.status,
+        pendingError: p.errorMessage,
+      };
+    });
+
+    const updatedRanking: MemberContribution[] = Array.from(memberTotals.values())
+      .sort((a, b) => {
+        if (b.cents !== a.cents) return b.cents - a.cents;
+        return a.base.name.localeCompare(b.base.name);
+      })
+      .map((entry, idx) => ({
+        ...entry.base,
+        totalPaid: Math.round(entry.cents) / 100,
+        expenseCount: entry.count,
+        rank: idx + 1,
+        sharePercent: totalCents > 0 ? Math.round((entry.cents / totalCents) * 1000) / 10 : 0,
+      }));
+
+    return {
+      ...dashboard,
+      totalSpending: Math.round(totalCents) / 100,
+      expenseCount: dashboard.expenseCount + groupPending.length,
+      memberRanking: updatedRanking,
+      expenses: [...pendingEntries, ...dashboard.expenses],
+    };
+  }, [dashboard, pendingExpenses]);
+
   const handleCreateGroup = async (name: string) => {
     const token = await getToken();
-    if (!token) throw new Error('Session expired.');
     const res = await apiRequest<{ group: GroupSummary }>('/api/groups', {
       method: 'POST',
       token,
@@ -214,7 +416,6 @@ function WorkspaceApp() {
 
   const handleJoinGroup = async (inviteCode: string) => {
     const token = await getToken();
-    if (!token) throw new Error('Session expired.');
     const res = await apiRequest<{
       group: { id: number; name: string };
       alreadyMember: boolean;
@@ -230,7 +431,6 @@ function WorkspaceApp() {
 
   const handleLeaveGroup = async (groupId: number) => {
     const token = await getToken();
-    if (!token) throw new Error('Session expired.');
     await apiRequest('/api/groups/' + groupId + '/leave', {
       method: 'POST',
       token,
@@ -245,16 +445,60 @@ function WorkspaceApp() {
     description: string;
     expenseDate: string;
     idempotencyKey: string;
-  }) => {
-    if (!activeGroupId) throw new Error('Select a group first.');
-    const token = await getToken();
-    if (!token) throw new Error('Session expired.');
-    await apiRequest(`/api/groups/${activeGroupId}/expenses`, {
-      method: 'POST',
-      token,
-      body: payload,
-    });
-    await Promise.all([loadDashboard(activeGroupId, true), loadGroups(activeGroupId)]);
+    paidByUserId: number;
+    paidByName: string;
+  }): Promise<{ queuedOffline: boolean }> => {
+    if (!user || !activeGroupId) throw new Error('Select a group first.');
+    const activeGroupObj = groups.find((g) => g.id === activeGroupId);
+
+    const queueLocally = async () => {
+      await enqueuePendingExpense({
+        idempotencyKey: payload.idempotencyKey,
+        ownerUserId: user.id,
+        groupId: activeGroupId,
+        groupName: activeGroupObj?.name || 'Group',
+        paidByUserId: payload.paidByUserId,
+        paidByName: payload.paidByName,
+        amount: payload.amount,
+        description: payload.description,
+        expenseDate: payload.expenseDate,
+        createdAt: new Date().toISOString(),
+        status: 'pending',
+      });
+      await refreshPendingQueue();
+    };
+
+    if (!navigator.onLine) {
+      await queueLocally();
+      return { queuedOffline: true };
+    }
+
+    try {
+      const token = await getToken();
+      const body: Record<string, unknown> = {
+        amount: payload.amount,
+        description: payload.description,
+        expenseDate: payload.expenseDate,
+        idempotencyKey: payload.idempotencyKey,
+      };
+      if (user.isSpecial && payload.paidByUserId !== user.id) {
+        body.paidByUserId = payload.paidByUserId;
+      }
+
+      await apiRequest(`/api/groups/${activeGroupId}/expenses`, {
+        method: 'POST',
+        token,
+        body,
+      });
+      await Promise.all([loadDashboard(activeGroupId, true), loadGroups(activeGroupId)]);
+      return { queuedOffline: false };
+    } catch (err) {
+      if (err instanceof NetworkError || !navigator.onLine) {
+        await queueLocally();
+        return { queuedOffline: true };
+      }
+      throw err;
+    }
   };
 
   const handleUpdateExpense = async (
@@ -263,7 +507,6 @@ function WorkspaceApp() {
   ) => {
     if (!activeGroupId) return;
     const token = await getToken();
-    if (!token) throw new Error('Session expired.');
     await apiRequest(`/api/groups/${activeGroupId}/expenses/${expenseId}`, {
       method: 'PATCH',
       token,
@@ -276,13 +519,17 @@ function WorkspaceApp() {
   const handleDeleteExpense = async (expenseId: number) => {
     if (!activeGroupId) return;
     const token = await getToken();
-    if (!token) throw new Error('Session expired.');
     await apiRequest(`/api/groups/${activeGroupId}/expenses/${expenseId}`, {
       method: 'DELETE',
       token,
     });
     await Promise.all([loadDashboard(activeGroupId, true), loadGroups(activeGroupId)]);
     showNotice('Expense deleted.');
+  };
+
+  const handleDiscardPending = async (idempotencyKey: string) => {
+    await removePendingExpense(idempotencyKey);
+    await refreshPendingQueue();
   };
 
   if (authLoading) {
@@ -298,6 +545,7 @@ function WorkspaceApp() {
   }
 
   const activeGroup = groups.find((g) => g.id === activeGroupId) ?? null;
+  const isSpecialUser = Boolean(user.isSpecial);
 
   const navItems: Array<{
     id: AppSection;
@@ -318,7 +566,16 @@ function WorkspaceApp() {
       setSection('groups');
       return;
     }
+    if (target === 'add') {
+      setSelectedPaidByUserId(user.id);
+    }
     setSection(target);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  };
+
+  const handleAddForMember = (memberUserId: number) => {
+    setSelectedPaidByUserId(memberUserId);
+    setSection('add');
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   };
 
@@ -393,19 +650,23 @@ function WorkspaceApp() {
           </nav>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setProfileOpen(true)}
-          className="w-full min-h-[48px] px-3 py-2 rounded-xl border border-[#E5E5E5] bg-white hover:bg-[#FAFAFA] transition-colors flex items-center gap-3 text-left"
-        >
-          <span className="w-8 h-8 rounded-full bg-[#111111] text-white text-xs font-semibold flex items-center justify-center shrink-0">
-            {user.name.slice(0, 1).toUpperCase()}
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium text-[#111111] truncate">{user.name}</p>
-            <p className="text-xs text-[#777777] truncate">{user.email}</p>
-          </div>
-        </button>
+        <div className="space-y-3">
+          <PWAInstallButton />
+
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            className="w-full min-h-[48px] px-3 py-2 rounded-xl border border-[#E5E5E5] bg-white hover:bg-[#FAFAFA] transition-colors flex items-center gap-3 text-left"
+          >
+            <span className="w-8 h-8 rounded-full bg-[#111111] text-white text-xs font-semibold flex items-center justify-center shrink-0">
+              {user.name.slice(0, 1).toUpperCase()}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-[#111111] truncate">{user.name}</p>
+              <p className="text-xs text-[#777777] truncate">{user.email}</p>
+            </div>
+          </button>
+        </div>
       </aside>
 
       {/* Mobile Sticky Top Header (48px) */}
@@ -457,6 +718,38 @@ function WorkspaceApp() {
       {/* Main Content Area */}
       <main className="flex-1 md:pl-64 pb-24 md:pb-12">
         <div className="max-w-4xl mx-auto px-4 sm:px-8 py-6 sm:py-10">
+          {/* Offline / Pending Sync Status Bar */}
+          {(!isOnline || pendingExpenses.length > 0) && (
+            <div className="mb-6 border border-[#E5E5E5] bg-[#FAFAFA] rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs text-[#111111]">
+                {!isOnline && <WifiOff className="w-4 h-4 shrink-0" />}
+                <span>
+                  {!isOnline
+                    ? pendingExpenses.length > 0
+                      ? `Offline · ${pendingExpenses.length} ${
+                          pendingExpenses.length === 1 ? 'expense' : 'expenses'
+                        } waiting to sync`
+                      : 'Offline mode · You can still record expenses'
+                    : `${pendingExpenses.length} ${
+                        pendingExpenses.length === 1 ? 'expense' : 'expenses'
+                      } queued for sync`}
+                </span>
+              </div>
+
+              {isOnline && pendingExpenses.length > 0 && (
+                <button
+                  type="button"
+                  disabled={syncingOffline}
+                  onClick={() => syncPendingExpenses(true)}
+                  className="min-h-[36px] px-3.5 rounded-lg bg-[#111111] text-white text-xs font-medium hover:bg-[#2A2A2A] transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap self-start sm:self-auto disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingOffline ? 'animate-spin' : ''}`} />
+                  <span>{syncingOffline ? 'Syncing...' : 'Sync Now'}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {globalError && (
             <div
               role="alert"
@@ -494,41 +787,52 @@ function WorkspaceApp() {
             />
           ) : section === 'dashboard' ? (
             <DashboardView
-              dashboard={dashboard}
+              dashboard={displayDashboard}
               loading={dashboardLoading}
               currentUserId={user.id}
+              isSpecialUser={isSpecialUser}
               onNavigate={handleNavigate}
+              onAddForMember={handleAddForMember}
             />
           ) : section === 'add' ? (
             <AddExpenseView
               groupName={activeGroup.name}
+              currentUserId={user.id}
               currentUserName={user.name}
+              isSpecialUser={isSpecialUser}
+              members={displayDashboard?.members ?? []}
+              initialPaidByUserId={selectedPaidByUserId ?? user.id}
+              isOnline={isOnline}
               onSaveExpense={handleSaveExpense}
               onDone={() => handleNavigate('dashboard')}
             />
           ) : section === 'history' ? (
             <HistoryView
               groupName={activeGroup.name}
-              expenses={dashboard?.expenses ?? []}
-              members={dashboard?.members ?? []}
+              expenses={displayDashboard?.expenses ?? []}
+              members={displayDashboard?.members ?? []}
               currentUserId={user.id}
+              isSpecialUser={isSpecialUser}
               loading={dashboardLoading}
               onUpdateExpense={handleUpdateExpense}
               onDeleteExpense={handleDeleteExpense}
+              onDiscardPending={handleDiscardPending}
               onGoToAdd={() => handleNavigate('add')}
             />
           ) : section === 'reports' ? (
             <ReportsView
               groupId={activeGroup.id}
               groupName={activeGroup.name}
-              availableMonths={dashboard?.availableMonths ?? []}
+              availableMonths={displayDashboard?.availableMonths ?? []}
               refreshKey={reportRefreshKey}
               getToken={getToken}
             />
           ) : (
             <GroupDetailsView
-              dashboard={dashboard}
+              dashboard={displayDashboard}
               currentUserId={user.id}
+              isSpecialUser={isSpecialUser}
+              onAddForMember={handleAddForMember}
               onLeaveGroup={handleLeaveGroup}
             />
           )}
@@ -564,9 +868,7 @@ function WorkspaceApp() {
               onClick={() => handleNavigate(tab.id)}
               className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 tab.id === 'add' && !disabled
-                  ? isActive
-                    ? 'text-[#111111]'
-                    : 'text-[#111111]'
+                  ? 'text-[#111111]'
                   : isActive
                   ? 'text-[#111111]'
                   : disabled

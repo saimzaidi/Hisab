@@ -7,14 +7,18 @@ interface DashboardViewProps {
   dashboard: GroupDashboardData | null;
   loading: boolean;
   currentUserId: number;
+  isSpecialUser: boolean;
   onNavigate: (section: AppSection) => void;
+  onAddForMember: (memberUserId: number) => void;
 }
 
 export function DashboardView({
   dashboard,
   loading,
   currentUserId,
+  isSpecialUser,
   onNavigate,
+  onAddForMember,
 }: DashboardViewProps) {
   if (loading) {
     return (
@@ -172,7 +176,17 @@ export function DashboardView({
                       </div>
                     </div>
 
-                    <div className="text-right shrink-0">
+                    <div className="flex items-center gap-3 shrink-0">
+                      {isSpecialUser && member.isCurrentMember && (
+                        <button
+                          type="button"
+                          onClick={() => onAddForMember(member.userId)}
+                          className="min-h-[36px] px-2.5 rounded-lg border border-[#E5E5E5] bg-white text-xs font-medium text-[#111111] hover:border-[#111111] transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>Add</span>
+                        </button>
+                      )}
                       <p
                         className={`text-base sm:text-lg tabular-nums ${
                           isLeader ? 'font-semibold text-[#111111]' : 'font-medium text-[#111111]'
@@ -236,13 +250,18 @@ export function DashboardView({
           <div className="border border-[#E5E5E5] rounded-2xl divide-y divide-[#E5E5E5] bg-white">
             {recentExpenses.map((exp) => (
               <div
-                key={exp.id}
+                key={exp.pendingSync ? `pending-${exp.createdAt}-${exp.description}` : exp.id}
                 className="px-5 py-4 sm:px-6 flex items-center justify-between gap-4"
               >
                 <div className="min-w-0">
-                  <p className="text-sm sm:text-base font-medium text-[#111111] truncate">
-                    {exp.description}
-                  </p>
+                  <div className="flex items-center gap-2">
+                    <p className="text-sm sm:text-base font-medium text-[#111111] truncate">
+                      {exp.description}
+                    </p>
+                    {exp.pendingSync && (
+                      <span className="text-xs text-[#777777] shrink-0">· Pending sync</span>
+                    )}
+                  </div>
                   <p className="mt-0.5 text-xs text-[#777777] tabular-nums">
                     Paid by {exp.paidByName}
                     <span aria-hidden="true"> · </span>

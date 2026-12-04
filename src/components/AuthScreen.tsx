@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthScreenProps {
   pendingInviteCode: string | null;
@@ -62,9 +63,9 @@ export function AuthScreen({ pendingInviteCode }: AuthScreenProps) {
 
   return (
     <div className="min-h-screen bg-white text-[#111111] flex flex-col justify-between px-4 py-8 sm:px-6">
-      <header className="max-w-md w-full mx-auto flex items-center justify-between pt-2">
+      <header className="max-w-md w-full mx-auto flex items-center justify-between pt-2 gap-3">
         <span className="text-xl font-bold tracking-tight">Hisab</span>
-        <span className="text-xs text-[#777777]">Shared Group Expenses</span>
+        <PWAInstallButton compact />
       </header>
 
       <main className="max-w-md w-full mx-auto my-auto py-8">

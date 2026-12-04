@@ -72,7 +72,6 @@ export function ReportsView({
       setError(null);
       try {
         const token = await getToken();
-        if (!token) return;
         const data = await apiRequest<MonthlyReportData>(
           `/api/groups/${groupId}/reports?month=${encodeURIComponent(selectedMonth)}`,
           { token }

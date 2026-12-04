@@ -1,7 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User as FirebaseUser } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
-import { apiRequest } from '../lib/api';
+import { apiRequest, NetworkError } from '../lib/api';
+import { clearAllOfflineData, getCachedUser, saveCachedUser } from '../lib/offlineStore';
 import { UserProfile } from '../types';
 
 interface AuthContextValue {
@@ -36,19 +37,46 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const res = await apiRequest<{ user: UserProfile }>('/api/auth/me', { token });
           setUser(res.user);
           setAuthMode('firebase');
+          await saveCachedUser(res.user);
         } catch (err) {
-          console.error('Failed to sync Google account:', err);
-          setUser(null);
-          setAuthMode(null);
+          if (err instanceof NetworkError || !navigator.onLine) {
+            const cached = await getCachedUser();
+            if (cached) {
+              setUser(cached);
+              setAuthMode('firebase');
+            }
+          } else {
+            console.error('Failed to sync Google account:', err);
+            setUser(null);
+            setAuthMode(null);
+          }
         } finally {
           setLoading(false);
         }
       } else {
-        if (!localTokenRef.current) {
-          setUser(null);
-          setAuthMode(null);
+        // Check for existing HttpOnly local session cookie or offline cached session
+        try {
+          const res = await apiRequest<{ user: UserProfile }>('/api/auth/me');
+          setUser(res.user);
+          setAuthMode('local');
+          await saveCachedUser(res.user);
+        } catch (err) {
+          if (err instanceof NetworkError || !navigator.onLine) {
+            const cached = await getCachedUser();
+            if (cached) {
+              setUser(cached);
+              setAuthMode('local');
+            } else {
+              setUser(null);
+              setAuthMode(null);
+            }
+          } else if (!localTokenRef.current) {
+            setUser(null);
+            setAuthMode(null);
+          }
+        } finally {
+          setLoading(false);
         }
-        setLoading(false);
       }
     });
 
@@ -60,7 +88,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return localTokenRef.current;
     }
     if (firebaseUserRef.current) {
-      return await firebaseUserRef.current.getIdToken();
+      try {
+        return await firebaseUserRef.current.getIdToken();
+      } catch {
+        return null;
+      }
     }
     return null;
   }, []);
@@ -73,6 +105,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const res = await apiRequest<{ user: UserProfile }>('/api/auth/me', { token });
     setUser(res.user);
     setAuthMode('firebase');
+    await saveCachedUser(res.user);
   }, []);
 
   const loginWithEmail = useCallback(async (email: string, password: string) => {
@@ -87,6 +120,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localTokenRef.current = res.token;
     setUser(res.user);
     setAuthMode('local');
+    await saveCachedUser(res.user);
   }, []);
 
   const signupWithEmail = useCallback(async (name: string, email: string, password: string) => {
@@ -101,18 +135,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localTokenRef.current = res.token;
     setUser(res.user);
     setAuthMode('local');
+    await saveCachedUser(res.user);
   }, []);
 
   const updateName = useCallback(
     async (name: string) => {
       const token = await getToken();
-      if (!token) throw new Error('Session expired. Please sign in again.');
       const res = await apiRequest<{ user: UserProfile }>('/api/auth/profile', {
         method: 'PATCH',
         token,
         body: { name },
       });
       setUser(res.user);
+      await saveCachedUser(res.user);
     },
     [getToken]
   );
@@ -122,6 +157,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     firebaseUserRef.current = null;
     setUser(null);
     setAuthMode(null);
+    await clearAllOfflineData();
+    await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
     if (auth.currentUser) {
       await signOut(auth);
     }
