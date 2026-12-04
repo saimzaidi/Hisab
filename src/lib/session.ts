@@ -3,7 +3,18 @@ import crypto from 'crypto';
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32);
 
 function getSigningSecret(): Buffer | string {
-  return process.env.SESSION_SECRET || EPHEMERAL_SESSION_SECRET;
+  if (process.env.SESSION_SECRET) {
+    return process.env.SESSION_SECRET;
+  }
+  if (process.env.SQL_PASSWORD) {
+    return crypto
+      .createHash('sha256')
+      .update(
+        `hisab:${process.env.SQL_HOST || ''}:${process.env.SQL_USER || ''}:${process.env.SQL_PASSWORD}:${process.env.SQL_DB_NAME || ''}`
+      )
+      .digest();
+  }
+  return EPHEMERAL_SESSION_SECRET;
 }
 
 export function hashPassword(password: string): Promise<string> {
@@ -70,6 +81,65 @@ export function verifySessionToken(token: string): LocalSessionPayload | null {
   try {
     const parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')) as LocalSessionPayload;
     if (!parsed.uid || !parsed.exp || parsed.exp < Date.now()) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function verifyTimingSafeSecret(input: string, expected: string): boolean {
+  const inputDigest = crypto.createHash('sha256').update(input).digest();
+  const expectedDigest = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(inputDigest, expectedDigest);
+}
+
+export interface AdminTokenPayload {
+  role: 'admin';
+  userId: number;
+  exp: number;
+}
+
+export function signAdminToken(userId: number): string {
+  const fullPayload: AdminTokenPayload = {
+    role: 'admin',
+    userId,
+    exp: Date.now() + 4 * 60 * 60 * 1000,
+  };
+  const data = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSigningSecret())
+    .update(`admin:${data}`)
+    .digest('base64url');
+  return `admin.${data}.${sig}`;
+}
+
+export function verifyAdminToken(token: string, expectedUserId: number): AdminTokenPayload | null {
+  if (!token.startsWith('admin.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [, data, sig] = parts;
+  if (!data || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getSigningSecret())
+    .update(`admin:${data}`)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length) return null;
+  if (!crypto.timingSafeEqual(sigBuf, expectedBuf)) return null;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')) as AdminTokenPayload;
+    if (
+      parsed.role !== 'admin' ||
+      parsed.userId !== expectedUserId ||
+      !parsed.exp ||
+      parsed.exp < Date.now()
+    ) {
       return null;
     }
     return parsed;

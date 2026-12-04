@@ -80,6 +80,14 @@ export const expenses = pgTable(
   ]
 );
 
+export const adminConfig = pgTable('admin_config', {
+  id: serial('id').primaryKey(),
+  key: text('key').notNull().unique(),
+  passcodeHash: text('passcode_hash').notNull(),
+  claimedBy: integer('claimed_by').references(() => users.id, { onDelete: 'set null' }),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
 export const usersRelations = relations(users, ({ many }) => ({
   createdGroups: many(groups),
   memberships: many(groupMembers),

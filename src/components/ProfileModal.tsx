@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { X, LogOut } from 'lucide-react';
+import { X, LogOut, Shield } from 'lucide-react';
 import { UserProfile } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface ProfileModalProps {
   user: UserProfile;
   onClose: () => void;
+  onOpenAdmin: () => void;
   onUpdateName: (name: string) => Promise<void>;
   onLogout: () => Promise<void>;
 }
@@ -13,6 +14,7 @@ interface ProfileModalProps {
 export function ProfileModal({
   user,
   onClose,
+  onOpenAdmin,
   onUpdateName,
   onLogout,
 }: ProfileModalProps) {
@@ -100,6 +102,15 @@ export function ProfileModal({
 
         <div className="pt-4 border-t border-[#E5E5E5] space-y-3">
           <PWAInstallButton />
+
+          <button
+            type="button"
+            onClick={onOpenAdmin}
+            className="w-full min-h-[44px] rounded-xl border border-[#E5E5E5] bg-white text-sm font-medium text-[#111111] hover:border-[#111111] transition-colors inline-flex items-center justify-center gap-2"
+          >
+            <Shield className="w-4 h-4" />
+            <span>Admin Section</span>
+          </button>
 
           <button
             type="button"

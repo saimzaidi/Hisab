@@ -92,10 +92,46 @@ export interface MonthlyReportData {
   allTimeTotal: number;
 }
 
+export interface AdminUserSummary {
+  id: number;
+  name: string;
+  email: string;
+  authProvider: 'Google' | 'Email';
+  isSpecial: boolean;
+  groupsJoined: number;
+  expensesPaidCount: number;
+  totalSpent: number;
+  createdAt: string;
+}
+
+export interface AdminGroupSummary {
+  id: number;
+  name: string;
+  memberCount: number;
+  expenseCount: number;
+  totalSpending: number;
+  createdAt: string;
+}
+
+export interface AdminOverviewData {
+  summary: {
+    totalUsers: number;
+    googleUsers: number;
+    emailUsers: number;
+    totalGroups: number;
+    totalExpenses: number;
+    totalVolume: number;
+    recentSignups7d: number;
+  };
+  users: AdminUserSummary[];
+  groups: AdminGroupSummary[];
+}
+
 export type AppSection =
   | 'dashboard'
   | 'groups'
   | 'details'
   | 'add'
   | 'history'
-  | 'reports';
+  | 'reports'
+  | 'admin';

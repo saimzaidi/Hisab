@@ -69,7 +69,8 @@ export function useGroupRealtime(params: {
 
       ws.onclose = () => {
         if (cancelled) return;
-        attempts = Math.min(attempts + 1, 5);
+        attempts += 1;
+        if (attempts > 3) return;
         const delay = Math.min(1000 * Math.pow(2, attempts), 15000);
         reconnectTimer = setTimeout(connect, delay);
       };

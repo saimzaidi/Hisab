@@ -62,10 +62,10 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
             {isIOS ? (
               <ol className="space-y-3 text-sm text-[#111111]">
                 <li>
-                  1. Open this page in <span className="font-semibold">Safari</span> on your iPhone.
+                  1. Open this site in <span className="font-semibold">Safari</span> on your iPhone.
                 </li>
                 <li>
-                  2. Tap the <span className="font-semibold">Share</span> icon at the bottom of the screen.
+                  2. Tap the <span className="font-semibold">Share</span> icon at the bottom of Safari.
                 </li>
                 <li>
                   3. Scroll down and tap <span className="font-semibold">Add to Home Screen</span>, then tap <span className="font-semibold">Add</span>.
@@ -77,13 +77,17 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
                   1. Open the browser menu (<span className="font-semibold">⋮</span>) in the top-right corner of Chrome.
                 </li>
                 <li>
-                  2. Tap <span className="font-semibold">Add to Home screen</span> or <span className="font-semibold">Install app</span>.
+                  2. Tap <span className="font-semibold">Add to Home screen</span> (if asked, choose <span className="font-semibold">Create shortcut</span>).
                 </li>
                 <li>
-                  3. Confirm to place the <span className="font-semibold">Hisab</span> icon on your home screen.
+                  3. Tap <span className="font-semibold">Add</span> to place the <span className="font-semibold">Hisab</span> icon on your Home Screen.
                 </li>
               </ol>
             )}
+
+            <p className="text-xs text-[#777777] leading-relaxed">
+              The icon opens Hisab directly in your browser so sign-in and offline expenses work reliably.
+            </p>
 
             <button
               type="button"

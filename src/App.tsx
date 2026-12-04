@@ -7,11 +7,13 @@ import {
   Plus,
   RefreshCw,
   Settings2,
+  Shield,
   User,
   Users,
   WifiOff,
 } from 'lucide-react';
 import { AddExpenseView } from './components/AddExpenseView';
+import { AdminView } from './components/AdminView';
 import { AuthScreen } from './components/AuthScreen';
 import { DashboardView } from './components/DashboardView';
 import { GroupDetailsView } from './components/GroupDetailsView';
@@ -87,6 +89,7 @@ function WorkspaceApp() {
   const [pendingExpenses, setPendingExpenses] = useState<PendingExpense[]>([]);
   const [syncingOffline, setSyncingOffline] = useState<boolean>(false);
   const [selectedPaidByUserId, setSelectedPaidByUserId] = useState<number | null>(null);
+  const [adminToken, setAdminToken] = useState<string | null>(null);
 
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inviteHandledRef = useRef<boolean>(false);
@@ -259,6 +262,7 @@ function WorkspaceApp() {
       setDashboard(null);
       setPendingExpenses([]);
       setSelectedPaidByUserId(null);
+      setAdminToken(null);
       inviteHandledRef.current = false;
       return;
     }
@@ -559,10 +563,11 @@ function WorkspaceApp() {
     { id: 'reports', label: 'Monthly Reports', icon: BarChart3, requiresGroup: true },
     { id: 'details', label: 'Group Details', icon: Settings2, requiresGroup: true },
     { id: 'groups', label: 'My Groups', icon: Users },
+    { id: 'admin', label: 'Admin', icon: Shield },
   ];
 
   const handleNavigate = (target: AppSection) => {
-    if (target !== 'groups' && !activeGroupId) {
+    if (target !== 'groups' && target !== 'admin' && !activeGroupId) {
       setSection('groups');
       return;
     }
@@ -706,6 +711,16 @@ function WorkspaceApp() {
           )}
           <button
             type="button"
+            aria-label="Admin section"
+            onClick={() => handleNavigate('admin')}
+            className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl ${
+              section === 'admin' ? 'text-[#111111]' : 'text-[#777777]'
+            }`}
+          >
+            <Shield className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
             aria-label="Account profile"
             onClick={() => setProfileOpen(true)}
             className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#111111]"
@@ -772,7 +787,14 @@ function WorkspaceApp() {
             </div>
           )}
 
-          {section === 'groups' || !activeGroup ? (
+          {section === 'admin' ? (
+            <AdminView
+              getToken={getToken}
+              adminToken={adminToken}
+              onSetAdminToken={setAdminToken}
+              currentUserId={user.id}
+            />
+          ) : section === 'groups' || !activeGroup ? (
             <GroupsView
               groups={groups}
               activeGroupId={activeGroupId}
@@ -899,6 +921,10 @@ function WorkspaceApp() {
         <ProfileModal
           user={user}
           onClose={() => setProfileOpen(false)}
+          onOpenAdmin={() => {
+            setProfileOpen(false);
+            handleNavigate('admin');
+          }}
           onUpdateName={async (newName) => {
             await updateName(newName);
             if (activeGroupId) {
@@ -907,6 +933,7 @@ function WorkspaceApp() {
           }}
           onLogout={async () => {
             setProfileOpen(false);
+            setAdminToken(null);
             await logout();
           }}
         />

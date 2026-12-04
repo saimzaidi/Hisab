@@ -3,6 +3,7 @@
   "appId": "1:496103585133:web:d2ef2e0fba126d8b045664",
   "apiKey": "AIzaSyBxWx_V5eOJRFCBPabmlIgmFl0mhYeHFeg",
   "authDomain": "unified-hope-glcf1.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-hisabsharedgroup-235cb869-3347-4ccb-b859-53f32c8955bf",
   "storageBucket": "unified-hope-glcf1.firebasestorage.app",
   "messagingSenderId": "496103585133",
   "measurementId": "",

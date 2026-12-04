@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { and, desc, eq, gte, lte } from 'drizzle-orm';
 import { db } from './index.ts';
-import { expenses, groupMembers, groups, users } from './schema.ts';
+import { adminConfig, expenses, groupMembers, groups, users } from './schema.ts';
 import { isSpecialUserEmail } from '../lib/specialUser.ts';
 
 export class HttpError extends Error {
@@ -966,5 +966,199 @@ export async function getMonthlyReport(
   } catch (error) {
     console.error('Database query failed in getMonthlyReport:', error);
     throw new Error('Failed to generate monthly report.', { cause: error });
+  }
+}
+
+export interface AdminUserSummary {
+  id: number;
+  name: string;
+  email: string;
+  authProvider: 'Google' | 'Email';
+  isSpecial: boolean;
+  groupsJoined: number;
+  expensesPaidCount: number;
+  totalSpent: number;
+  createdAt: string;
+}
+
+export interface AdminGroupSummary {
+  id: number;
+  name: string;
+  memberCount: number;
+  expenseCount: number;
+  totalSpending: number;
+  createdAt: string;
+}
+
+export interface AdminOverviewData {
+  summary: {
+    totalUsers: number;
+    googleUsers: number;
+    emailUsers: number;
+    totalGroups: number;
+    totalExpenses: number;
+    totalVolume: number;
+    recentSignups7d: number;
+  };
+  users: AdminUserSummary[];
+  groups: AdminGroupSummary[];
+}
+
+const ADMIN_PASSCODE_KEY = 'admin_passcode';
+
+export async function getAdminPasscodeRecord(): Promise<{ passcodeHash: string } | null> {
+  try {
+    const rows = await db
+      .select({ passcodeHash: adminConfig.passcodeHash })
+      .from(adminConfig)
+      .where(eq(adminConfig.key, ADMIN_PASSCODE_KEY))
+      .limit(1);
+    return rows[0] ?? null;
+  } catch (error) {
+    console.error('Database query failed in getAdminPasscodeRecord:', error);
+    throw new Error('Failed to check admin configuration.', { cause: error });
+  }
+}
+
+export async function claimAdminPasscode(params: {
+  userId: number;
+  passcodeHash: string;
+}): Promise<boolean> {
+  try {
+    const inserted = await db
+      .insert(adminConfig)
+      .values({
+        key: ADMIN_PASSCODE_KEY,
+        passcodeHash: params.passcodeHash,
+        claimedBy: params.userId,
+      })
+      .onConflictDoNothing({ target: adminConfig.key })
+      .returning({ id: adminConfig.id });
+
+    return inserted.length > 0;
+  } catch (error) {
+    console.error('Database query failed in claimAdminPasscode:', error);
+    throw new Error('Failed to save admin password.', { cause: error });
+  }
+}
+
+export async function getAdminOverview(): Promise<AdminOverviewData> {
+  try {
+    const [allUsers, allGroups, allMemberships, allExpenses] = await Promise.all([
+      db
+        .select({
+          id: users.id,
+          uid: users.uid,
+          name: users.name,
+          email: users.email,
+          createdAt: users.createdAt,
+        })
+        .from(users)
+        .orderBy(desc(users.createdAt), desc(users.id)),
+      db
+        .select({
+          id: groups.id,
+          name: groups.name,
+          createdAt: groups.createdAt,
+        })
+        .from(groups)
+        .orderBy(desc(groups.createdAt), desc(groups.id)),
+      db
+        .select({
+          groupId: groupMembers.groupId,
+          userId: groupMembers.userId,
+        })
+        .from(groupMembers),
+      db
+        .select({
+          groupId: expenses.groupId,
+          paidBy: expenses.paidBy,
+          amount: expenses.amount,
+        })
+        .from(expenses),
+    ]);
+
+    const userGroupCounts = new Map<number, number>();
+    const groupMemberCounts = new Map<number, number>();
+    for (const m of allMemberships) {
+      userGroupCounts.set(m.userId, (userGroupCounts.get(m.userId) ?? 0) + 1);
+      groupMemberCounts.set(m.groupId, (groupMemberCounts.get(m.groupId) ?? 0) + 1);
+    }
+
+    const userExpenseStats = new Map<number, { count: number; cents: number }>();
+    const groupExpenseStats = new Map<number, { count: number; cents: number }>();
+    let totalVolumeCents = 0;
+
+    for (const exp of allExpenses) {
+      const cents = toCents(exp.amount);
+      totalVolumeCents += cents;
+
+      const uStat = userExpenseStats.get(exp.paidBy) ?? { count: 0, cents: 0 };
+      uStat.count += 1;
+      uStat.cents += cents;
+      userExpenseStats.set(exp.paidBy, uStat);
+
+      const gStat = groupExpenseStats.get(exp.groupId) ?? { count: 0, cents: 0 };
+      gStat.count += 1;
+      gStat.cents += cents;
+      groupExpenseStats.set(exp.groupId, gStat);
+    }
+
+    const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    let googleUsers = 0;
+    let emailUsers = 0;
+    let recentSignups7d = 0;
+
+    const userSummaries: AdminUserSummary[] = allUsers.map((u) => {
+      const isEmail = u.uid.startsWith('local:');
+      if (isEmail) emailUsers += 1;
+      else googleUsers += 1;
+
+      if (u.createdAt.getTime() >= sevenDaysAgo) {
+        recentSignups7d += 1;
+      }
+
+      const expStat = userExpenseStats.get(u.id) ?? { count: 0, cents: 0 };
+      return {
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        authProvider: isEmail ? 'Email' : 'Google',
+        isSpecial: isSpecialUserEmail(u.email),
+        groupsJoined: userGroupCounts.get(u.id) ?? 0,
+        expensesPaidCount: expStat.count,
+        totalSpent: fromCents(expStat.cents),
+        createdAt: u.createdAt.toISOString(),
+      };
+    });
+
+    const groupSummaries: AdminGroupSummary[] = allGroups.map((g) => {
+      const expStat = groupExpenseStats.get(g.id) ?? { count: 0, cents: 0 };
+      return {
+        id: g.id,
+        name: g.name,
+        memberCount: groupMemberCounts.get(g.id) ?? 0,
+        expenseCount: expStat.count,
+        totalSpending: fromCents(expStat.cents),
+        createdAt: g.createdAt.toISOString(),
+      };
+    });
+
+    return {
+      summary: {
+        totalUsers: allUsers.length,
+        googleUsers,
+        emailUsers,
+        totalGroups: allGroups.length,
+        totalExpenses: allExpenses.length,
+        totalVolume: fromCents(totalVolumeCents),
+        recentSignups7d,
+      },
+      users: userSummaries,
+      groups: groupSummaries,
+    };
+  } catch (error) {
+    console.error('Database query failed in getAdminOverview:', error);
+    throw new Error('Failed to load admin overview.', { cause: error });
   }
 }

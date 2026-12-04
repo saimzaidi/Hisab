@@ -1,8 +1,8 @@
-import { NextFunction, Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import {
   getOrCreateGoogleUser,
   getUserByUid,
-  UserRecord,
+  type UserRecord,
 } from '../db/queries.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { verifySessionToken } from '../lib/session.ts';

@@ -7,13 +7,14 @@ interface AuthScreenProps {
 }
 
 export function AuthScreen({ pendingInviteCode }: AuthScreenProps) {
-  const { signInWithGoogle, loginWithEmail, signupWithEmail } = useAuth();
+  const { signInWithGoogle, loginWithEmail, signupWithEmail, authError } = useAuth();
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const displayedError = error || authError;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -170,12 +171,12 @@ export function AuthScreen({ pendingInviteCode }: AuthScreenProps) {
             />
           </div>
 
-          {error && (
+          {displayedError && (
             <div
               role="alert"
               className="border border-[#111111] bg-[#FAFAFA] rounded-xl px-4 py-3 text-sm text-[#111111]"
             >
-              {error}
+              {displayedError}
             </div>
           )}
 
